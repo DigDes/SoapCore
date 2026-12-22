@@ -957,7 +957,9 @@ namespace SoapCore.Meta
 
 		private void AddSchemaTypePropertyOrField(XmlDictionaryWriter writer, MemberInfo member, TypeToBuild parentTypeToBuild)
 		{
-			if (member.IsChoice())
+			var anyElements = member.GetCustomAttributes<XmlAnyElementAttribute>()
+				.Where(attribute => string.IsNullOrEmpty(attribute.Name)).ToArray();
+			if (member.IsChoice() || anyElements.Length > 1 || (anyElements.Length == 1 && member.GetCustomAttributes<XmlElementAttribute>().Any()))
 			{
 				writer.WriteStartElement("choice", Namespaces.XMLNS_XSD);
 
@@ -965,6 +967,11 @@ namespace SoapCore.Meta
 				{
 					writer.WriteAttributeString("minOccurs", "0");
 					writer.WriteAttributeString("maxOccurs", "unbounded");
+				}
+				else if (anyElements.Length > 0)
+				{
+					writer.WriteAttributeString("minOccurs", "1");
+					writer.WriteAttributeString("maxOccurs", "1");
 				}
 
 				var choiceElements = member.GetCustomAttributes<XmlElementAttribute>();
@@ -977,7 +984,23 @@ namespace SoapCore.Meta
 					}
 				}
 
+				foreach (var anyElement in anyElements)
+				{
+					AddSchemaAnyElement(writer, anyElement, false);
+				}
+
 				writer.WriteEndElement(); // choice
+				return;
+			}
+
+			if (anyElements.Length > 0)
+			{
+				// XmlNode implements IEnumerable, but a single XML node is not a collection of extension elements.
+				var memberType = member.GetPropertyOrFieldType();
+				var isAnyCollection = !typeof(XmlNode).IsAssignableFrom(memberType) && memberType.IsEnumerableType();
+
+				// Multiple XmlAnyElement attributes are handled by the choice branch above, which returns early.
+				AddSchemaAnyElement(writer, anyElements[0], isAnyCollection);
 				return;
 			}
 
@@ -1060,6 +1083,19 @@ namespace SoapCore.Meta
 
 				AddSchemaType(writer, toBuild, elementNameFromAttribute ?? member.Name ?? parentTypeToBuild.ChildElementName, isArray: createListWithoutProxyType, isListWithoutWrapper: createListWithoutProxyType, isUnqualified: isUnqualified, defaultValue: defaultValue, hasSpecifiedBoolean: hasSpecifiedBoolean, isOptional: isOptional);
 			}
+		}
+
+		private void AddSchemaAnyElement(XmlDictionaryWriter writer, XmlAnyElementAttribute attribute, bool isCollection)
+		{
+			writer.WriteStartElement("any", Namespaces.XMLNS_XSD);
+			writer.WriteAttributeString("minOccurs", "0");
+			writer.WriteAttributeString("maxOccurs", isCollection ? "unbounded" : "1");
+			if (!string.IsNullOrEmpty(attribute.Namespace))
+			{
+				writer.WriteAttributeString("namespace", attribute.Namespace);
+			}
+
+			writer.WriteEndElement();
 		}
 
 		private void AddChoice(XmlDictionaryWriter writer, IEnumerable<ReturnChoice> returnChoices)
