@@ -11,6 +11,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 using System.Xml.Linq;
+using System.Xml.Schema;
+using System.Xml.Serialization;
 using System.Xml.XPath;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -1463,6 +1465,80 @@ namespace SoapCore.Tests.Wsdl
 
 			var typeAttribute = systemObjectElement.Attribute("type");
 			Assert.IsNull(typeAttribute);
+		}
+
+		[DataTestMethod]
+		[DataRow(typeof(AnyElementArray))]
+		[DataRow(typeof(AnyElementSingle))]
+		[DataRow(typeof(AnyNodeArray))]
+		[DataRow(typeof(AnyElementNamespace))]
+		[DataRow(typeof(AnyElementEmptyNamespace))]
+		[DataRow(typeof(AnyElementChoice))]
+		[DataRow(typeof(AnyElementSingleChoice))]
+		[DataRow(typeof(AnyElementArraySingleChoice))]
+		[DataRow(typeof(AnyNodeSingle))]
+		[DataRow(typeof(AnyElementMultipleNamespaces))]
+		public async Task CheckXmlAnyElement(Type modelType)
+		{
+			var root = XElement.Parse(await GetWsdlFromMetaBodyWriter<IXmlAnyElementService>(SoapSerializer.XmlSerializer));
+			var actualType = root.Descendants(_xmlSchema + "complexType").Single(e => (string)e.Attribute("name") == modelType.Name);
+
+			// Use XmlSerializer's schema exporter as the reference for occurrence and namespace semantics.
+			var referenceSchemas = new XmlSchemas();
+			new XmlSchemaExporter(referenceSchemas).ExportTypeMapping(new XmlReflectionImporter().ImportTypeMapping(modelType));
+			using var referenceWriter = new StringWriter();
+			referenceSchemas.Cast<XmlSchema>().Single().Write(referenceWriter);
+			var expectedType = XElement.Parse(referenceWriter.ToString()).Elements(_xmlSchema + "complexType")
+				.Single(e => (string)e.Attribute("name") == modelType.Name);
+
+			var actualWildcards = actualType.Descendants(_xmlSchema + "any").ToArray();
+			var expectedWildcards = expectedType.Descendants(_xmlSchema + "any").ToArray();
+			Assert.AreEqual(expectedWildcards.Length, actualWildcards.Length, $"{modelType.Name} must contain xs:any particles, not an Any/XmlElement wrapper.");
+			for (var index = 0; index < expectedWildcards.Length; index++)
+			{
+				var actualAny = actualWildcards[index];
+				var expectedAny = expectedWildcards[index];
+				foreach (var attribute in new[] { "minOccurs", "maxOccurs", "namespace", "processContents" })
+				{
+					Assert.AreEqual((string)expectedAny.Attribute(attribute), (string)actualAny.Attribute(attribute), attribute);
+				}
+
+				Assert.AreEqual(expectedAny.Parent.Name, actualAny.Parent.Name);
+				if (expectedAny.Parent.Name == _xmlSchema + "choice")
+				{
+					Assert.AreEqual((string)expectedAny.Parent.Attribute("minOccurs"), (string)actualAny.Parent.Attribute("minOccurs"));
+					Assert.AreEqual((string)expectedAny.Parent.Attribute("maxOccurs"), (string)actualAny.Parent.Attribute("maxOccurs"));
+					CollectionAssert.AreEqual(
+						expectedAny.Parent.Elements(_xmlSchema + "element").Select(e => (string)e.Attribute("name")).ToArray(),
+						actualAny.Parent.Elements(_xmlSchema + "element").Select(e => (string)e.Attribute("name")).ToArray());
+				}
+			}
+
+			Assert.IsFalse(actualType.Descendants(_xmlSchema + "element").Any(e => (string)e.Attribute("name") == "Any"));
+			Assert.IsFalse(root.Descendants(_xmlSchema + "complexType").Any(e =>
+				new[] { "XmlElement", "XmlNode", "ArrayOfXmlElement", "ArrayOfXmlNode" }.Contains((string)e.Attribute("name"))));
+
+			var schemas = new XmlSchemaSet();
+			foreach (var schema in root.Descendants(_xmlSchema + "schema"))
+			{
+				using var reader = schema.CreateReader();
+				schemas.Add(XmlSchema.Read(reader, null));
+			}
+
+			schemas.Compile();
+		}
+
+		[TestMethod]
+		public async Task CheckIgnoredXmlAnyElement()
+		{
+			var root = XElement.Parse(await GetWsdlFromMetaBodyWriter<IXmlAnyElementService>(SoapSerializer.XmlSerializer));
+			var model = root.Descendants(_xmlSchema + "complexType")
+				.Single(e => (string)e.Attribute("name") == nameof(AnyElementIgnored));
+
+			Assert.IsFalse(model.Descendants(_xmlSchema + "any").Any());
+			CollectionAssert.AreEqual(
+				new[] { nameof(AnyElementIgnored.Value) },
+				model.Descendants(_xmlSchema + "element").Select(e => (string)e.Attribute("name")).ToArray());
 		}
 
 		[TestMethod]
